@@ -810,22 +810,29 @@ public class ViLuongBridgePlugin extends Plugin {
     @PluginMethod
     public void setLockScreenAssistantConfig(PluginCall call) {
         AiForegroundService.loadConfig(getContext());
-        boolean assistantEnabled = call.hasOption("assistantEnabled")
+        boolean hasAssistantEnabled = call.getData() != null && call.getData().has("assistantEnabled");
+        boolean hasLockScreenEnabled = call.getData() != null && call.getData().has("lockScreenEnabled");
+        boolean hasWakeMicEnabled = call.getData() != null && call.getData().has("wakeMicEnabled");
+        boolean hasMicPaused = call.getData() != null && call.getData().has("micPaused");
+        boolean hasTingSoundEnabled = call.getData() != null && call.getData().has("tingSoundEnabled");
+        boolean hasPocketDetectionEnabled = call.getData() != null && call.getData().has("pocketDetectionEnabled");
+
+        boolean assistantEnabled = hasAssistantEnabled
             ? Boolean.TRUE.equals(call.getBoolean("assistantEnabled", true))
             : AiForegroundService.assistantMasterEnabled;
-        boolean lockEnabled = call.hasOption("lockScreenEnabled")
+        boolean lockEnabled = hasLockScreenEnabled
             ? Boolean.TRUE.equals(call.getBoolean("lockScreenEnabled", true))
             : call.getBoolean("enabled", AiForegroundService.lockScreenAssistantEnabled);
-        boolean wakeMicEnabled = call.hasOption("wakeMicEnabled")
+        boolean wakeMicEnabled = hasWakeMicEnabled
             ? Boolean.TRUE.equals(call.getBoolean("wakeMicEnabled", true))
             : AiForegroundService.wakeWordMasterEnabled;
-        boolean micPaused = call.hasOption("micPaused")
+        boolean micPaused = hasMicPaused
             ? Boolean.TRUE.equals(call.getBoolean("micPaused", false))
             : AiForegroundService.micManuallyPaused;
-        boolean tingSoundEnabled = call.hasOption("tingSoundEnabled")
+        boolean tingSoundEnabled = hasTingSoundEnabled
             ? Boolean.TRUE.equals(call.getBoolean("tingSoundEnabled", true))
             : AiForegroundService.tingSoundEnabled;
-        boolean pocketDetectionEnabled = call.hasOption("pocketDetectionEnabled")
+        boolean pocketDetectionEnabled = hasPocketDetectionEnabled
             ? Boolean.TRUE.equals(call.getBoolean("pocketDetectionEnabled", false))
             : AiForegroundService.pocketDetectionEnabled;
 
@@ -940,7 +947,8 @@ public class ViLuongBridgePlugin extends Plugin {
         String title = call.getString("title", "");
         String artist = call.getString("artist", "");
         boolean playing = Boolean.TRUE.equals(call.getBoolean("playing", false));
-        boolean active = call.hasOption("active")
+        boolean hasActive = call.getData() != null && call.getData().has("active");
+        boolean active = hasActive
             ? Boolean.TRUE.equals(call.getBoolean("active", false))
             : (!title.trim().isEmpty() || playing);
         long positionMs = call.getLong("positionMs", 0L);
@@ -4100,4 +4108,5 @@ public class ViLuongBridgePlugin extends Plugin {
         ret.put("ok", true);
         call.resolve(ret);
     }
-}
+    }
+                    
