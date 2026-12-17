@@ -100,7 +100,7 @@ public class AiForegroundService extends Service implements SensorEventListener 
     private PowerManager.WakeLock wakeLock;
     private Handler mainHandler;
     private volatile boolean monitoringAudio = false;
-    private volatile boolean wakeCheckInProgress = false;
+    private static volatile boolean wakeCheckInProgress = false;
     private Thread audioMonitorThread;
 
     private SensorManager sensorManager;
@@ -339,7 +339,7 @@ public class AiForegroundService extends Service implements SensorEventListener 
             AudioCoordinator coord = AudioCoordinator.getInstance(svc);
             coord.setWakeListenerPaused(shouldPause);
             if (shouldPause) {
-                svc.wakeCheckInProgress = false;
+                wakeCheckInProgress = false;
                 if (micManuallyPaused || !assistantMasterEnabled || !wakeWordMasterEnabled) {
                     coord.stopCommandRecognition();
                     svc.stopWakeAudioLoopAndReleaseMic();
@@ -550,7 +550,7 @@ public class AiForegroundService extends Service implements SensorEventListener 
         if (svc != null) {
             AudioCoordinator.getInstance(svc).setWakeListenerPaused(effectivePaused);
             if (effectivePaused) {
-                svc.wakeCheckInProgress = false;
+                wakeCheckInProgress = false;
             }
         }
     }
@@ -1679,4 +1679,5 @@ public class AiForegroundService extends Service implements SensorEventListener 
     public IBinder onBind(Intent intent) {
         return null;
     }
-}
+                }
+                
