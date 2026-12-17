@@ -65,6 +65,7 @@ public final class AdaptiveVoiceDiagnosticProbe {
         public boolean manageSoundTriggerGranted;
         public boolean bindHotwordDetectionGranted;
         public boolean dspHotwordUsableByThisApp;
+        public boolean dspHardwareUsableByThisApp;
         public String detailReason;
         public List<String> moduleSummaries = new ArrayList<>();
     }
@@ -135,6 +136,7 @@ public final class AdaptiveVoiceDiagnosticProbe {
         }
 
         if (!res.sdkHasSoundTriggerApi) {
+            res.dspHotwordUsableByThisApp = false;
             res.dspHardwareUsableByThisApp = false;
             res.detailReason = "Android SDK/ROM trên thiết bị không công khai SoundTrigger API.";
             lastDspProbe = res;
@@ -199,6 +201,7 @@ public final class AdaptiveVoiceDiagnosticProbe {
 
         boolean hasPrivilegedHotwordPerms = res.captureAudioHotwordGranted || res.manageSoundTriggerGranted;
         res.dspHotwordUsableByThisApp = res.dspHardwareModuleFound && hasPrivilegedHotwordPerms;
+        res.dspHardwareUsableByThisApp = res.dspHotwordUsableByThisApp;
 
         if (res.detailReason == null || res.detailReason.isEmpty()) {
             if (res.dspHotwordUsableByThisApp) {
