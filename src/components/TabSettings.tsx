@@ -3924,13 +3924,45 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
                   onClick={async () => {
                     setExportingZip(true);
                     try {
-                      const resp = await fetch('/api/export/source.zip');
-                      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-                      const blob = await resp.blob();
+                      let blob: Blob | null = null;
+                      let fileName = 'vi-luong-ai-business-complete.zip';
+                      try {
+                        const metaResp = await fetch('/api/export/complete-meta', {
+                          cache: 'no-store',
+                        });
+                        if (metaResp.ok) {
+                          const meta = (await metaResp.json()) as {
+                            ok?: boolean;
+                            filename?: string;
+                            totalChunks?: number;
+                          };
+                          if (meta?.ok && meta.totalChunks && meta.totalChunks > 0) {
+                            const parts: ArrayBuffer[] = [];
+                            for (let i = 0; i < meta.totalChunks; i += 1) {
+                              const cResp = await fetch(
+                                `/api/export/complete-chunk?index=${i}`,
+                                { cache: 'no-store' }
+                              );
+                              if (!cResp.ok) throw new Error(`Chunk ${i} HTTP ${cResp.status}`);
+                              parts.push(await cResp.arrayBuffer());
+                            }
+                            blob = new Blob(parts, { type: 'application/zip' });
+                            fileName = meta.filename || fileName;
+                          }
+                        }
+                      } catch {
+                        blob = null;
+                      }
+                      if (!blob) {
+                        const resp = await fetch('/api/export/source.zip');
+                        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                        blob = await resp.blob();
+                        fileName = 'vi-luong-ai-business-source-only.zip';
+                      }
                       const url = URL.createObjectURL(blob);
                       const a = document.createElement('a');
                       a.href = url;
-                      a.download = 'vi-luong-ai-business-android-source.zip';
+                      a.download = fileName;
                       document.body.appendChild(a);
                       a.click();
                       a.remove();
@@ -3985,6 +4017,40 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
                     {exportingStarterZip ? 'Đang đóng gói...' : 'Tải gói Capacitor + www 7 Tabs (.zip)'}
                   </span>
                 </button>
+              </div>
+            )}
+
+            {!isNativeAndroid() && (
+              <div className="mt-2 rounded-2xl border border-white/30 bg-white/35 p-3 space-y-2 text-[11px] text-slate-700">
+                <p className="font-bold text-slate-800">
+                  Link tải HTTP trực tiếp (dùng khi trình duyệt/WebView báo không hỗ trợ tải Blob):
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <a
+                    href="/api/export/vi-luong-ai-business-source-only.zip"
+                    download="vi-luong-ai-business-source-only.zip"
+                    className="btn-glass-secondary px-3 py-1.5 text-[11px] font-extrabold inline-flex items-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5 shrink-0" />
+                    <span>1. Source Web + Android (~12 MB)</span>
+                  </a>
+                  <a
+                    href="/api/export/kws-vi-part1.zip"
+                    download="kws-vi-part1.zip"
+                    className="btn-glass-secondary px-3 py-1.5 text-[11px] font-extrabold inline-flex items-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5 shrink-0" />
+                    <span>2. Model Vosk Phần 1 (~15.8 MB)</span>
+                  </a>
+                  <a
+                    href="/api/export/kws-vi-part2.zip"
+                    download="kws-vi-part2.zip"
+                    className="btn-glass-secondary px-3 py-1.5 text-[11px] font-extrabold inline-flex items-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5 shrink-0" />
+                    <span>3. Model Vosk Phần 2 (~16.3 MB)</span>
+                  </a>
+                </div>
               </div>
             )}
           </div>

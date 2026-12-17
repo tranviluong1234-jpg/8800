@@ -2684,7 +2684,8 @@ NGUYÊN TẮC BẮT BUỘC:
   const buildProjectZipBuffer = (
     rootDir: string,
     onlyRelPaths?: Set<string>,
-    extraExcludePrefixes: string[] = []
+    extraExcludePrefixes: string[] = [],
+    onlyIncludePrefixes?: string[]
   ): Buffer => {
     const excludeDirs = new Set([
       'node_modules',
@@ -2714,6 +2715,14 @@ NGUYÊN TẮC BẮT BUỘC:
         if (item.isDirectory()) {
           if (excludeDirs.has(item.name)) continue;
           if (excludeRelPrefixes.some((p) => `${relPath}/`.startsWith(p))) continue;
+          if (
+            onlyIncludePrefixes &&
+            !onlyIncludePrefixes.some(
+              (p) => `${relPath}/`.startsWith(p) || p.startsWith(`${relPath}/`)
+            )
+          ) {
+            continue;
+          }
           walk(fullPath, relPath);
         } else if (item.isFile()) {
           if (
@@ -2725,6 +2734,12 @@ NGUYÊN TẮC BẮT BUỘC:
             continue;
           }
           if (excludeRelPrefixes.some((p) => relPath.startsWith(p))) continue;
+          if (
+            onlyIncludePrefixes &&
+            !onlyIncludePrefixes.some((p) => relPath === p || relPath.startsWith(p))
+          ) {
+            continue;
+          }
           if (onlyRelPaths && !onlyRelPaths.has(relPath)) continue;
           const st = fs.statSync(fullPath);
           const data = fs.readFileSync(fullPath);
@@ -2888,35 +2903,192 @@ NGUYÊN TẮC BẮT BUỘC:
     }
   });
 
+  const TMP_COMPLETE_ZIP_PATH = '/tmp/vi-luong-ai-business-complete.zip';
+  const COMPLETE_ZIP_CHUNK_SIZE = 16 * 1024 * 1024; // 16 MB per chunk (< 32 MB Cloud Run HTTP limit)
+
+  const ensureCompleteZipOnDisk = (): { path: string; size: number } => {
+    const localZipPath = path.join(__dirname, 'vi-luong-ai-business-complete.zip');
+    if (fs.existsSync(localZipPath)) {
+      const st = fs.statSync(localZipPath);
+      if (st.size > 40 * 1024 * 1024) {
+        return { path: localZipPath, size: st.size };
+      }
+    }
+    if (fs.existsSync(TMP_COMPLETE_ZIP_PATH)) {
+      const st = fs.statSync(TMP_COMPLETE_ZIP_PATH);
+      if (st.size > 40 * 1024 * 1024) {
+        return { path: TMP_COMPLETE_ZIP_PATH, size: st.size };
+      }
+    }
+    const zipBuffer = buildProjectZipBuffer(__dirname);
+    fs.writeFileSync(TMP_COMPLETE_ZIP_PATH, zipBuffer);
+    return { path: TMP_COMPLETE_ZIP_PATH, size: zipBuffer.length };
+  };
+
   const streamPrebuiltCompleteZip = (res: express.Response, fallbackName: string) => {
-    const completeZipPath = path.join(__dirname, 'vi-luong-ai-business-complete.zip');
-    if (fs.existsSync(completeZipPath)) {
-      const stat = fs.statSync(completeZipPath);
-      res.setHeader('Content-Type', 'application/zip');
-      res.setHeader(
-        'Content-Disposition',
-        'attachment; filename="vi-luong-ai-business-complete.zip"'
-      );
-      res.setHeader('Content-Length', String(stat.size));
+    const { path: zipPath, size } = ensureCompleteZipOnDisk();
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${fallbackName}"`);
+    res.setHeader('Content-Length', String(size));
+    res.setHeader('Cache-Control', 'no-store');
+    const stream = fs.createReadStream(zipPath);
+    stream.on('error', () => {
+      if (!res.headersSent) {
+        res.status(500).json({ ok: false, error: 'Lỗi đọc file ZIP.' });
+      } else {
+        res.destroy();
+      }
+    });
+    stream.pipe(res);
+  };
+
+  app.get('/api/export/complete-meta', (_req, res) => {
+    try {
+      const { size } = ensureCompleteZipOnDisk();
+      const totalChunks = Math.max(1, Math.ceil(size / COMPLETE_ZIP_CHUNK_SIZE));
       res.setHeader('Cache-Control', 'no-store');
-      const stream = fs.createReadStream(completeZipPath);
+      return res.json({
+        ok: true,
+        filename: 'vi-luong-ai-business-complete.zip',
+        totalSize: size,
+        chunkSize: COMPLETE_ZIP_CHUNK_SIZE,
+        totalChunks,
+      });
+    } catch (err: unknown) {
+      return res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Không thể chuẩn bị file ZIP đầy đủ.',
+      });
+    }
+  });
+
+  app.get('/api/export/complete-chunk', (req, res) => {
+    try {
+      const idxRaw = Number(req.query.index);
+      const { path: zipPath, size } = ensureCompleteZipOnDisk();
+      const totalChunks = Math.max(1, Math.ceil(size / COMPLETE_ZIP_CHUNK_SIZE));
+      if (!Number.isInteger(idxRaw) || idxRaw < 0 || idxRaw >= totalChunks) {
+        return res.status(400).json({ ok: false, error: 'Invalid chunk index' });
+      }
+      const start = idxRaw * COMPLETE_ZIP_CHUNK_SIZE;
+      const end = Math.min(size - 1, start + COMPLETE_ZIP_CHUNK_SIZE - 1);
+      const chunkLen = end - start + 1;
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Length', String(chunkLen));
+      res.setHeader('Cache-Control', 'no-store');
+      const stream = fs.createReadStream(zipPath, { start, end });
       stream.on('error', () => {
         if (!res.headersSent) {
-          res.status(500).json({ ok: false, error: 'Lỗi đọc file ZIP.' });
+          res.status(500).json({ ok: false, error: 'Lỗi đọc mảnh ZIP.' });
         } else {
           res.destroy();
         }
       });
       stream.pipe(res);
-      return;
+    } catch (err: unknown) {
+      return res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Không thể tải mảnh ZIP.',
+      });
     }
-    const zipBuffer = buildProjectZipBuffer(__dirname);
-    res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', `attachment; filename="${fallbackName}"`);
-    res.setHeader('Content-Length', String(zipBuffer.length));
+  });
+
+  app.get('/download-complete', (_req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
-    return res.status(200).send(zipBuffer);
-  };
+    return res.status(200).send(`<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tải Dự Án Đầy Đủ — VĨ LƯƠNG Ai BUSINESS</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; min-height: 100vh; padding: 20px; background: linear-gradient(135deg, #ede9fe, #e0f2fe); color: #0f172a; display: flex; align-items: center; justify-content: center; }
+    .card { width: 100%; max-width: 560px; background: rgba(255,255,255,0.88); backdrop-filter: blur(18px); border: 1px solid rgba(255,255,255,0.95); border-radius: 24px; padding: 24px; box-shadow: 0 20px 50px rgba(79,70,229,0.16); }
+    h1 { margin: 0 0 6px; font-size: 20px; }
+    p { margin: 6px 0 14px; font-size: 13px; line-height: 1.5; color: #334155; }
+    .btn { display: inline-flex; align-items: center; justify-content: center; width: 100%; padding: 14px 18px; border: 0; border-radius: 16px; background: linear-gradient(135deg, #7c3aed, #2563eb); color: #fff; font-size: 15px; font-weight: 800; cursor: pointer; text-decoration: none; box-shadow: 0 10px 24px rgba(124,58,237,0.28); }
+    .btn:disabled { opacity: 0.6; cursor: wait; }
+    .progress-wrap { margin-top: 14px; display: none; }
+    .bar-bg { width: 100%; height: 10px; border-radius: 999px; background: #e2e8f0; overflow: hidden; }
+    .bar-fill { width: 0%; height: 100%; background: linear-gradient(90deg, #7c3aed, #06b6d4); transition: width 0.2s; }
+    .status { margin-top: 8px; font-size: 12px; font-weight: 700; color: #1e293b; }
+    .box { margin-top: 18px; padding: 14px; border-radius: 16px; background: rgba(241,245,249,0.9); border: 1px solid #cbd5e1; }
+    .box h2 { margin: 0 0 8px; font-size: 13px; }
+    ul { margin: 0; padding-left: 18px; font-size: 12px; line-height: 1.8; }
+    a { color: #4f46e5; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>VĨ LƯƠNG Ai BUSINESS — Tải Bản Đầy Đủ (.zip)</h1>
+    <p>Hệ thống tự động chia nhỏ dữ liệu thành các mảnh 16 MB để vượt giới hạn 32 MB của máy chủ, sau đó ghép lại thành đúng <strong>1 file vi-luong-ai-business-complete.zip</strong> hoàn chỉnh ngay trên trình duyệt (đã bao gồm mã nguồn Web, Android Studio và model Vosk tiếng Việt).</p>
+    <button id="dlBtn" class="btn" onclick="startChunkedDownload()">Tải Ngay Bản Đầy Đủ (1 file ZIP duy nhất)</button>
+    <div id="progWrap" class="progress-wrap">
+      <div class="bar-bg"><div id="barFill" class="bar-fill"></div></div>
+      <div id="statusText" class="status">Đang chuẩn bị...</div>
+    </div>
+    <div class="box">
+      <h2>Phương án dự phòng (Tải từng gói nhỏ &lt; 17 MB — 100% không bị chặn):</h2>
+      <ul>
+        <li><a href="/api/export/vi-luong-ai-business-source-only.zip">1. Toàn bộ Source Web + Android Studio (~12 MB)</a></li>
+        <li><a href="/api/export/kws-vi-part1.zip">2. Model Vosk Phần 1: am + conf + ivector (~15.8 MB)</a></li>
+        <li><a href="/api/export/kws-vi-part2.zip">3. Model Vosk Phần 2: graph (~16.3 MB)</a></li>
+        <li><a href="https://alphacephei.com/vosk/models/vosk-model-small-vn-0.4.zip" target="_blank" rel="noopener">Hoặc tải trực tiếp từ AlphaCephei (vosk-model-small-vn-0.4.zip)</a></li>
+      </ul>
+      <p style="margin:8px 0 0;font-size:11px;color:#475569;">Nếu dùng 3 gói lẻ: giải nén cả 3 vào cùng một thư mục gốc dự án — các file sẽ tự khớp vào <code>android/app/src/main/assets/kws-vi/</code>.</p>
+    </div>
+  </div>
+  <script>
+    async function startChunkedDownload() {
+      const btn = document.getElementById('dlBtn');
+      const wrap = document.getElementById('progWrap');
+      const fill = document.getElementById('barFill');
+      const status = document.getElementById('statusText');
+      btn.disabled = true;
+      wrap.style.display = 'block';
+      fill.style.width = '5%';
+      status.textContent = 'Đang khởi tạo gói ZIP hoàn chỉnh trên máy chủ...';
+      try {
+        const metaRes = await fetch('/api/export/complete-meta', { cache: 'no-store' });
+        if (!metaRes.ok) throw new Error('HTTP ' + metaRes.status);
+        const meta = await metaRes.json();
+        if (!meta.ok) throw new Error(meta.error || 'Lỗi metadata');
+        const parts = [];
+        let loaded = 0;
+        for (let i = 0; i < meta.totalChunks; i++) {
+          status.textContent = 'Đang tải phần ' + (i + 1) + '/' + meta.totalChunks + ' (' + (loaded / 1048576).toFixed(1) + ' / ' + (meta.totalSize / 1048576).toFixed(1) + ' MB)...';
+          const cRes = await fetch('/api/export/complete-chunk?index=' + i, { cache: 'no-store' });
+          if (!cRes.ok) throw new Error('Lỗi tải phần ' + (i + 1) + ': HTTP ' + cRes.status);
+          const buf = await cRes.arrayBuffer();
+          parts.push(buf);
+          loaded += buf.byteLength;
+          const pct = Math.min(98, Math.round((loaded / meta.totalSize) * 100));
+          fill.style.width = pct + '%';
+        }
+        status.textContent = 'Đang ghép file ZIP và lưu xuống máy...';
+        fill.style.width = '100%';
+        const blob = new Blob(parts, { type: 'application/zip' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = meta.filename || 'vi-luong-ai-business-complete.zip';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        status.textContent = 'Hoàn tất! Đã tải xuống ' + (blob.size / 1048576).toFixed(2) + ' MB.';
+      } catch (err) {
+        status.textContent = 'Lỗi tải ghép: ' + (err && err.message ? err.message : err) + '. Bạn hãy tải 3 gói nhỏ bên dưới nhé.';
+      } finally {
+        btn.disabled = false;
+      }
+    }
+  </script>
+</body>
+</html>`);
+  });
 
   app.get('/api/export/vi-luong-ai-business-complete.zip', (_req, res) => {
     try {
@@ -2950,9 +3122,59 @@ NGUYÊN TẮC BẮT BUỘC:
     }
   });
 
+  app.get('/api/export/kws-vi-part1.zip', (_req, res) => {
+    try {
+      const zipBuffer = buildProjectZipBuffer(__dirname, undefined, [], [
+        'android/app/src/main/assets/kws-vi/am/',
+        'android/app/src/main/assets/kws-vi/conf/',
+        'android/app/src/main/assets/kws-vi/ivector/',
+        'android/app/src/main/assets/kws-vi/kws-version.txt',
+        'android/app/src/main/assets/kws-vi/README',
+      ]);
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', 'attachment; filename="kws-vi-part1.zip"');
+      res.setHeader('Content-Length', String(zipBuffer.length));
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(200).send(zipBuffer);
+    } catch (err: unknown) {
+      return res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Không thể đóng gói kws-vi-part1.zip.',
+      });
+    }
+  });
+
+  app.get('/api/export/kws-vi-part2.zip', (_req, res) => {
+    try {
+      const zipBuffer = buildProjectZipBuffer(__dirname, undefined, [], [
+        'android/app/src/main/assets/kws-vi/graph/',
+      ]);
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', 'attachment; filename="kws-vi-part2.zip"');
+      res.setHeader('Content-Length', String(zipBuffer.length));
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(200).send(zipBuffer);
+    } catch (err: unknown) {
+      return res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Không thể đóng gói kws-vi-part2.zip.',
+      });
+    }
+  });
+
   app.get('/api/export/source.zip', (_req, res) => {
     try {
-      return streamPrebuiltCompleteZip(res, 'vi-luong-ai-business-android-source.zip');
+      const zipBuffer = buildProjectZipBuffer(__dirname, undefined, [
+        'android/app/src/main/assets/kws-vi/',
+      ]);
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader(
+        'Content-Disposition',
+        'attachment; filename="vi-luong-ai-business-source-only.zip"'
+      );
+      res.setHeader('Content-Length', String(zipBuffer.length));
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(200).send(zipBuffer);
     } catch (err: unknown) {
       return res.status(500).json({
         ok: false,
